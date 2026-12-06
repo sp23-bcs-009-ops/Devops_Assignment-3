@@ -2,8 +2,9 @@
 
 Usage: python build_report.py junit.xml report.json
 
-Pipeline details (repository, branch, commit, run id) come from the
-environment variables GitHub Actions sets on every run.
+Reads Jenkins pipeline environment variables (JOB_NAME, BUILD_NUMBER,
+BUILD_URL, NODE_NAME, GIT_BRANCH, GIT_COMMIT) with sensible fallbacks for
+local runs.
 """
 import json
 import os
@@ -32,15 +33,17 @@ def read_tests(junit_path):
 
 def build_report(junit_path):
     env = os.environ
-    server = env.get("GITHUB_SERVER_URL", "https://github.com")
-    repo = env.get("GITHUB_REPOSITORY", "local")
-    run_id = env.get("GITHUB_RUN_ID", "local")
+    job_name = env.get("JOB_NAME") or env.get("GITHUB_REPOSITORY") or "local"
+    build_number = env.get("BUILD_NUMBER") or env.get("GITHUB_RUN_NUMBER") or "local"
+    build_url = env.get("BUILD_URL") or "local"
+    agent_name = env.get("NODE_NAME") or "local"
+    branch = env.get("GIT_BRANCH") or env.get("GITHUB_REF_NAME") or "local"
+    commit_sha = env.get("GIT_COMMIT") or env.get("GITHUB_SHA") or "local"
 
     error = None
     try:
         tests = read_tests(junit_path)
     except (FileNotFoundError, ET.ParseError) as e:
-        # Tests never ran (e.g. install failed) - still send a report.
         tests, error = [], f"No test results found: {e}"
 
     passed = sum(t["result"] == "passed" for t in tests)
@@ -48,13 +51,13 @@ def build_report(junit_path):
     status = "passed" if tests and failed == 0 and not error else "failed"
 
     return {
-        "repository": repo,
-        "branch": env.get("GITHUB_REF_NAME", "local"),
-        "commit_sha": env.get("GITHUB_SHA", "local"),
-        "run_id": run_id,
-        "run_number": env.get("GITHUB_RUN_NUMBER"),
-        "run_attempt": env.get("GITHUB_RUN_ATTEMPT"),
-        "run_url": f"{server}/{repo}/actions/runs/{run_id}",
+        "job_name": job_name,
+        "build_number": build_number,
+        "run_id": build_number,
+        "build_url": build_url,
+        "agent_name": agent_name,
+        "branch": branch,
+        "commit_sha": commit_sha,
         "executed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "tests": tests,
         "summary": {"total": len(tests), "passed": passed, "failed": failed},

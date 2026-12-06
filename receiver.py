@@ -1,81 +1,71 @@
-"""Local HTTP receiver for CI test reports.
+"""Local Flask HTTP receiver for Jenkins CI test reports.
 
-Listens on http://localhost:8000. When the CI pipeline POSTs a JSON report,
-it is saved as test-report.json (latest run) and also copied to
-reports/<run_id>-<status>.json so every run is kept.
-
-If a token is set (REPORT_TOKEN environment variable, or a .report_token file
-next to this script), requests must send the same value in the
-X-Report-Token header; others are rejected.
+Runs on the host machine outside Docker, listens on 0.0.0.0:5001, and
+accepts JSON test reports posted to http://host.docker.internal:5001/report.
+Saves the latest report as test-report.json and keeps per-run copies in
+reports/<build_id>-<status>.json.
 """
 import hmac
 import json
 import os
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from flask import Flask, jsonify, request
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPORT_FILE = os.path.join(BASE_DIR, "test-report.json")
 HISTORY_DIR = os.path.join(BASE_DIR, "reports")
-PORT = int(os.environ.get("RECEIVER_PORT", "8000"))
+PORT = int(os.environ.get("RECEIVER_PORT", "5001"))
+HOST = os.environ.get("RECEIVER_HOST", "0.0.0.0")
+
 TOKEN_FILE = os.path.join(BASE_DIR, ".report_token")
 TOKEN = os.environ.get("REPORT_TOKEN", "")
 if not TOKEN and os.path.exists(TOKEN_FILE):
     with open(TOKEN_FILE, encoding="utf-8") as f:
         TOKEN = f.read().strip()
-MAX_SIZE = 1_000_000  # 1 MB
+
+app = Flask(__name__)
 
 
-class ReportHandler(BaseHTTPRequestHandler):
-    def reply(self, code, message):
-        body = json.dumps({"message": message}).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+@app.get("/")
+@app.get("/report")
+def health():
+    return jsonify({"message": "Receiver is running. POST test reports to /report."}), 200
 
-    def do_GET(self):
-        self.reply(200, "Receiver is running. POST test reports to this URL.")
 
-    def do_POST(self):
-        if TOKEN and not hmac.compare_digest(self.headers.get("X-Report-Token", ""), TOKEN):
-            return self.reply(401, "Invalid or missing token.")
+@app.post("/report")
+def receive_report():
+    if TOKEN and not hmac.compare_digest(request.headers.get("X-Report-Token", ""), TOKEN):
+        return jsonify({"message": "Invalid or missing token."}), 401
 
-        length = int(self.headers.get("Content-Length") or 0)
-        if not 0 < length <= MAX_SIZE:
-            return self.reply(400, "Empty or too large body.")
+    report = request.get_json(silent=True)
+    if not isinstance(report, dict) or "tests" not in report:
+        return jsonify({"message": "JSON body is missing or not a test report."}), 400
 
-        try:
-            report = json.loads(self.rfile.read(length))
-        except json.JSONDecodeError:
-            return self.reply(400, "Body is not valid JSON.")
-        if not isinstance(report, dict) or "tests" not in report:
-            return self.reply(400, "JSON is not a test report.")
+    with open(REPORT_FILE, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
 
-        with open(REPORT_FILE, "w", encoding="utf-8") as f:
-            json.dump(report, f, indent=2)
+    os.makedirs(HISTORY_DIR, exist_ok=True)
+    raw_id = report.get("build_number") or report.get("run_id") or "unknown"
+    build_id = "".join(c for c in str(raw_id) if c.isalnum()) or "unknown"
+    status = "passed" if report.get("status") == "passed" else "failed"
+    history_path = os.path.join(HISTORY_DIR, f"{build_id}-{status}.json")
+    with open(history_path, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
 
-        os.makedirs(HISTORY_DIR, exist_ok=True)
-        run_id = "".join(c for c in str(report.get("run_id", "unknown")) if c.isalnum())
-        status = "passed" if report.get("status") == "passed" else "failed"
-        with open(os.path.join(HISTORY_DIR, f"{run_id}-{status}.json"), "w", encoding="utf-8") as f:
-            json.dump(report, f, indent=2)
-
-        s = report.get("summary", {})
-        print(
-            f"[{datetime.now():%H:%M:%S}] Report saved: {status.upper()} | "
-            f"commit {str(report.get('commit_sha', ''))[:7]} | run {run_id} | "
-            f"{s.get('passed')}/{s.get('total')} passed, {s.get('failed')} failed"
-        )
-        self.reply(200, "Report saved.")
-
-    def log_message(self, fmt, *args):
-        pass  # keep the console clean; reports are printed above
+    s = report.get("summary", {})
+    print(
+        f"[{datetime.now():%H:%M:%S}] Report saved: {status.upper()} | "
+        f"job {report.get('job_name', report.get('repository', 'local'))} | "
+        f"build #{build_id} | commit {str(report.get('commit_sha', ''))[:7]} | "
+        f"{s.get('passed')}/{s.get('total')} passed, {s.get('failed')} failed",
+        flush=True,
+    )
+    return jsonify({"message": "Report saved.", "status": status, "file": REPORT_FILE}), 200
 
 
 if __name__ == "__main__":
-    print(f"Receiver listening on http://localhost:{PORT}")
-    print("Token check:", "ON" if TOKEN else "OFF (set REPORT_TOKEN to enable)")
-    print(f"Reports will be saved to {REPORT_FILE}")
-    HTTPServer(("127.0.0.1", PORT), ReportHandler).serve_forever()
+    print(f"Flask report receiver listening on http://{HOST}:{PORT}/report", flush=True)
+    print("Token check:", "ON" if TOKEN else "OFF (set REPORT_TOKEN to enable)", flush=True)
+    print(f"Reports will be saved to {REPORT_FILE}", flush=True)
+    app.run(host=HOST, port=PORT, debug=False)

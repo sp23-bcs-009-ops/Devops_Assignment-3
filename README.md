@@ -1,123 +1,108 @@
-# Assignment Submission Portal
+# Assignment Submission Portal — Jenkins CI Pipeline
 
-DevOps Lab Mid (CSC418): a simple portal where students submit an assignment link.
-Every push is tested automatically by GitHub Actions, and the test report is sent
-to a local receiver that saves it as `test-report.json`.
+**Student:** Muhammad Mudassir (`SP23-BCS-009`)  
+**Course:** CSC418 — DevOps for Cloud Computing (Assignment 3)
 
-## Features
-- Form with name, registration number, assignment title and submission URL
-- Checks that all fields are filled in, that the registration number looks like
-  `SP23-BCS-009` (FA/SP, year, 3-letter program, 3-digit number; any case, saved
-  in capitals), and that the URL is a valid `http`/`https` link
-- Saves valid submissions to `submissions.json` and lists them on the Saved Submissions page
+A Flask-based Assignment Submission Portal integrated with a Dockerized **Jenkins Controller–Agent** CI pipeline. Every GitHub push triggers automated `pytest` execution on the Jenkins Agent, generates a structured JSON test report, archives build artifacts in Jenkins, and sends the report to a local Flask receiver running on the host machine.
 
-## Project files
+---
+
+## Project Files
+
 | File | Purpose |
 |------|---------|
-| `app.py` | Flask web app (the portal) |
-| `templates/index.html` | Submission form page (`/`) |
-| `templates/submissions.html` | Saved submissions list page (`/submissions`) |
-| `test_app.py` | Automated tests (pytest) |
-| `receiver.py` | Local HTTP server that receives the CI test report |
-| `build_report.py` | Builds the JSON test report in CI |
-| `send_email.py` | Emails the test report (bonus) |
-| `site/index.html`, `site/submissions.html` | Static demo published to GitHub Pages (bonus) |
-| `.github/workflows/ci.yml` | CI pipeline (GitHub Actions) |
-| `requirements.txt` | Python packages |
+| `app.py` | Flask web portal (`/`, `/submissions`) |
+| `templates/` | HTML templates (`index.html`, `submissions.html`) |
+| `test_app.py` | Automated `pytest` suite (10 test cases including the 3 required cases) |
+| `build_report.py` | Generates `report.json` from `junit.xml` and Jenkins metadata |
+| `receiver.py` | Local Flask report receiver listening on `0.0.0.0:5001/report` |
+| `Jenkinsfile` | Declarative Jenkins pipeline executed on `sp23-bcs-009-linux` |
+| `requirements.txt` | Python dependencies (`flask`, `pytest`) |
 
-## Setup
-Requires Python 3.10+ and Git.
+---
 
-```bash
-git clone https://github.com/sp23-bcs-009-ops/assignment-portal.git
-cd assignment-portal
+## 1. Local Setup & Run (Application + Tests)
+
+Requires **Python 3.10+** and **Git**.
+
+```powershell
+git clone https://github.com/sp23-bcs-009-ops/Devops_Assignment-3.git
+cd Devops_Assignment-3
 python -m venv .venv
-.venv\Scripts\activate        # Windows
-# source .venv/bin/activate   # Linux / macOS
+.\.venv\Scripts\Activate.ps1      # Windows PowerShell
+# source .venv/bin/activate       # Linux / macOS
 pip install -r requirements.txt
 ```
 
-## Run the application
-```bash
+### Run the Portal
+```powershell
 python app.py
 ```
-Open http://localhost:5000 in a browser. Saved submissions are at
-http://localhost:5000/submissions.
+Open `http://127.0.0.1:5000` in your browser (`http://127.0.0.1:5000/submissions` lists saved entries).
 
-## Run the tests
-```bash
+### Run Automated Tests
+```powershell
 pytest -v
 ```
 
-## Start the report receiver
-The CI pipeline runs on a GitHub server, so it reaches the receiver on your PC
-through a Cloudflare tunnel.
+---
 
-1. Create a secret token (once):
-   ```bash
-   python -c "import secrets; open('.report_token','w').write(secrets.token_hex(24))"
-   ```
-2. Start the receiver (keep this terminal open):
-   ```bash
-   python receiver.py
-   ```
-   It listens on http://localhost:8000.
-3. In a second terminal, start the tunnel (install once with
-   `winget install Cloudflare.cloudflared`):
-   ```bash
-   cloudflared tunnel --url http://localhost:8000
-   ```
-   Copy the `https://....trycloudflare.com` link it prints.
+## 2. Start the Local Flask Report Receiver (Host Machine)
 
-   If cloudflared cannot start a tunnel, use localhost.run instead (needs only
-   SSH, which is built into Windows 10/11):
-   ```bash
-   ssh -R 80:127.0.0.1:8000 nokey@localhost.run
-   ```
-   Copy the `https://....lhr.life` link it prints.
-4. Save the link and token as GitHub repository secrets:
-   ```bash
-   gh secret set RECEIVER_URL --body "https://....trycloudflare.com"
-   gh secret set REPORT_TOKEN < .report_token
-   ```
-   The tunnel link changes each time cloudflared restarts, so repeat the
-   `RECEIVER_URL` command after a restart.
+Run the receiver **outside Docker** before triggering Jenkins builds:
 
-After every push, the pipeline sends its report (for passing and failing runs)
-and the receiver saves it as `test-report.json`. A copy of each run is also
-kept in `reports/<run_id>-<passed|failed>.json`.
-
-## How the pipeline works (`.github/workflows/ci.yml`)
-1. Runs on every push and every pull request, and checks out that commit.
-2. Installs Python and the requirements.
-3. Runs `pytest`. If any test fails, this step fails and the pipeline fails.
-4. Always (pass or fail): `build_report.py` builds `report.json` with the
-   repository, branch, commit SHA, run id, timestamp, each test's result and
-   failure message, and total / passed / failed counts with the overall status.
-5. Always: sends the report to `RECEIVER_URL` with the `X-Report-Token` header,
-   emails it, and uploads it as a run artifact.
-6. Only if all tests passed and the push was to `main`: the `deploy` job
-   publishes the static demo in `site/` to GitHub Pages.
-
-## Bonus: GitHub Pages (conditional deployment)
-Live demo: https://sp23-bcs-009-ops.github.io/assignment-portal/
-
-`site/index.html` and `site/submissions.html` are a static version of the portal (same validation rules,
-submissions stored in the browser). The `deploy` job has `needs: test`, so a
-failing run skips deployment and the previously published version stays live.
-The page footer shows the commit it was deployed from.
-
-## Bonus: Email report
-`send_email.py` emails the report after every run (passed or failed), with the
-commit, overall result, counts, each test's result, and `test-report.json`
-attached. Credentials are never in the code:
-
-```bash
-gh variable set EMAIL_TO --body "someone@example.com"   # recipient (configurable)
-gh secret set SMTP_USERNAME                             # sender Gmail address
-gh secret set SMTP_PASSWORD                             # Gmail App Password
+```powershell
+.\.venv\Scripts\python.exe receiver.py
 ```
-For Gmail, create an App Password at https://myaccount.google.com/apppasswords
-(2-Step Verification must be on). Other providers: also set the `SMTP_SERVER`
-and `SMTP_PORT` variables (SSL). If the settings are missing, the step is skipped
-with a warning.
+
+- Binds to `0.0.0.0:5001`
+- Accepts `POST /report` from the Jenkins Agent via `http://host.docker.internal:5001/report`
+- Saves the latest report to `test-report.json` and per-build history to `reports/<build_number>-<status>.json`
+
+---
+
+## 3. Jenkins Controller & Agent Architecture (Docker)
+
+All Docker and Jenkins resources follow the `sp23-bcs-009` naming convention:
+
+| Component | Name |
+|-----------|------|
+| Docker network | `sp23-bcs-009-jenkins-network` |
+| Controller container | `sp23-bcs-009-jenkins-controller` |
+| Controller volume | `sp23-bcs-009-jenkins-home` |
+| Agent container | `sp23-bcs-009-jenkins-agent` |
+| Agent workspace volume | `sp23-bcs-009-agent-workspace` |
+| Agent node & label | `sp23-bcs-009-linux` |
+| Jenkins Pipeline job | `sp23-bcs-009-assignment-pipeline` |
+
+### Docker Setup Overview
+1. Create network and persistent volumes:
+   ```powershell
+   docker network create sp23-bcs-009-jenkins-network
+   docker volume create sp23-bcs-009-jenkins-home
+   docker volume create sp23-bcs-009-agent-workspace
+   ```
+2. Run Controller (with CPU/memory limits and `0` built-in executors configured in Jenkins UI):
+   ```powershell
+   docker run -d --name sp23-bcs-009-jenkins-controller `
+     --network sp23-bcs-009-jenkins-network `
+     -p 8080:8080 -p 50000:50000 `
+     --cpus="1.5" --memory="1536m" `
+     -v sp23-bcs-009-jenkins-home:/var/jenkins_home `
+     jenkins/jenkins:lts
+   ```
+3. Run the Python-enabled Jenkins Agent container (`sp23-bcs-009-jenkins-agent`) with `--cpus="1.0" --memory="1024m"`, volume `sp23-bcs-009-agent-workspace:/home/jenkins/agent`, and `--add-host=host.docker.internal:host-gateway` so it can reach `http://host.docker.internal:5001/report`.
+
+---
+
+## 4. Jenkins Pipeline Stages (`Jenkinsfile`)
+
+Configured with **SCM Polling** (`* * * * *`) on `sp23-bcs-009-assignment-pipeline`:
+
+1. **Checkout** — Checks out the triggering GitHub revision.
+2. **Environment Check** — Prints `JOB_NAME`, `BUILD_NUMBER`, `NODE_NAME`, and `python3 --version`.
+3. **Install Dependencies** — Creates `.venv` and installs `requirements.txt`.
+4. **Test** — Runs `pytest -v --junitxml=junit.xml` (marks build `FAILURE` on test failure while continuing to reporting stages).
+5. **Generate Report** — Runs `build_report.py junit.xml report.json` with real pass/fail counts.
+6. **Archive Artifacts** — Archives `report.json` and `junit.xml` in Jenkins.
+7. **Send Report** — POSTs `report.json` to `http://host.docker.internal:5001/report`.

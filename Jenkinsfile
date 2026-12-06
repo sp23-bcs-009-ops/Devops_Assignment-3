@@ -32,8 +32,7 @@ pipeline {
             steps {
                 sh '''
                     python3 -m venv ${VENV_DIR}
-                    ${VENV_DIR}/bin/pip install --upgrade pip
-                    ${VENV_DIR}/bin/pip install -r requirements.txt
+                    ${VENV_DIR}/bin/pip install --timeout 60 --retries 5 -r requirements.txt
                 '''
             }
         }
